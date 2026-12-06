@@ -86,7 +86,7 @@ def load_emoji(symbol):
     raise RuntimeError(f'Emoji indisponible: {codes}')
 
 
-def draw_player_name(image, draw, name, x, y):
+def draw_player_name(image, draw, name, x, y, max_width=700, font_size=60):
     parts = []
     last = 0
     for match in emoji.emoji_list(name):
@@ -100,8 +100,8 @@ def draw_player_name(image, draw, name, x, y):
         parts.append((name[last:], None))
     def width(font):
         return sum(font.size if flag else draw.textlength(text, font=font) for text, flag in parts)
-    font = get_font(60, True)
-    while width(font) > 700 and font.size > 12:
+    font = get_font(font_size, True)
+    while width(font) > max_width and font.size > 12:
         font = get_font(font.size - 2, True)
     for text, flag in parts:
         if not flag:
@@ -139,6 +139,34 @@ def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, a
     pen = ImageDraw.Draw(gradient)
     for y in range(720, 880):
         t = (y-720)/159
+        color = tuple(round(a*(1-t)+b*t) for a,b in zip((255,249,190),(255,145,12)))
+        pen.line((0,y,image.width,y), fill=color)
+    image.paste(gradient, (0,0), mask)
+    buffer = BytesIO()
+    image.save(buffer, format='PNG', optimize=True)
+    return buffer.getvalue()
+
+
+def generate_island_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, avatar_data):
+    with Image.open(KAMAZON_BACKGROUND.with_name('kamas_island.png')) as source:
+        image = source.convert('RGB')
+    draw = ImageDraw.Draw(image)
+    if not paste_circle(image, avatar_data, 84, 499, 137):
+        draw.ellipse((84, 499, 220, 635), fill='#14282B')
+        draw.text((152, 567), joueur_name[:1].upper(), font=get_font(64, True), fill='white', anchor='mm')
+    draw_player_name(image, draw, joueur_name, 260, 585, max_width=850, font_size=48)
+    for x, value in ((227, mise), (622, cote_winamax), (1020, cote_kamazon)):
+        font = fit_font(draw, value, 320, 70)
+        draw.text((x, 778), value, font=font, fill='white', anchor='mm', stroke_width=1, stroke_fill='#071719')
+    font = fit_font(draw, gain, 510, 120)
+    mask = Image.new('L', image.size)
+    ImageDraw.Draw(mask).text((622, 1035), gain, font=font, fill=255, anchor='mm')
+    draw.text((622, 1039), gain, font=font, fill='#6B2900', anchor='mm', stroke_width=4, stroke_fill='#6B2900')
+    draw.text((622, 1035), gain, font=font, fill='#FFCC55', anchor='mm', stroke_width=2, stroke_fill='#FFF0A0')
+    gradient = Image.new('RGB', image.size)
+    pen = ImageDraw.Draw(gradient)
+    for y in range(960, 1110):
+        t = (y-960)/149
         color = tuple(round(a*(1-t)+b*t) for a,b in zip((255,249,190),(255,145,12)))
         pen.line((0,y,image.width,y), fill=color)
     image.paste(gradient, (0,0), mask)
@@ -198,18 +226,20 @@ class PariCog(commands.Cog):
 ```''', inline=False)
         channel_id = {SERVEUR_1_ID: PARIS_CHANNEL_ID_SERVEUR_1, SERVEUR_2_ID: PARIS_CHANNEL_ID_SERVEUR_2}.get(guild_id)
         channel = self.bot.get_channel(channel_id) if channel_id else None
-        if guild_id == SERVEUR_1_ID:
+        if guild_id in (SERVEUR_1_ID, SERVEUR_2_ID):
+            generator = generate_kamazon_card if guild_id == SERVEUR_1_ID else generate_island_card
+            filename = 'pari_kamazon.png' if guild_id == SERVEUR_1_ID else 'pari_kamas_island.png'
             await interaction.response.defer(thinking=True)
-            print('[pari] Génération Kamazon', flush=True)
+            print(f'[pari] Génération {nom_cote}', flush=True)
             image_data = None
             try:
                 avatar_data = await read_asset(joueur.display_avatar)
-                image_data = await asyncio.wait_for(asyncio.to_thread(generate_kamazon_card, joueur.display_name, format_montant(mise_val, unite.value), str(cote_winamax), str(cote_kamazone), format_montant(gain, unite.value), avatar_data), timeout=15)
+                image_data = await asyncio.wait_for(asyncio.to_thread(generator, joueur.display_name, format_montant(mise_val, unite.value), str(cote_winamax), str(cote_kamazone), format_montant(gain, unite.value), avatar_data), timeout=15)
             except Exception:
                 logging.exception('[pari] Échec graphique : retour à l’embed')
             def payload():
                 if image_data is not None:
-                    return {'file': discord.File(BytesIO(image_data), filename='pari_kamazon.png')}
+                    return {'file': discord.File(BytesIO(image_data), filename=filename)}
                 return {'embed': embed}
             try:
                 await interaction.followup.send(**payload())
