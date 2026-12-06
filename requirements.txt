@@ -2,3 +2,6 @@ discord.py==2.4.0
 Flask==3.0.3
 audioop-lts==0.2.1
 pytz
+Pillow==11.3.0
+pilmoji==2.0.4
+emoji==2.14.1
