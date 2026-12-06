@@ -20,23 +20,19 @@ DEV_PS_ROLE_ID = 1542570443054260405
 BOOKMAKER_ROLE_ID = 1556348734260904016
 
 
-def format_kamas(amount):
+def format_montant(amount, unite):
+    if unite == 'EUR':
+        return format(round(amount, 2), '.2f').rstrip('0').rstrip('.') + ' €'
     if amount >= 1_000_000_000:
-        return f'{round(amount / 1_000_000_000, 2)}B'
+        return f'{round(amount / 1_000_000_000, 2)} B'
     if amount >= 1_000_000:
-        return f'{round(amount / 1_000_000, 2)}M'
-    if amount >= 1_000:
-        return f'{round(amount / 1_000, 2)}K'
-    return str(round(amount, 2))
+        return f'{round(amount / 1_000_000, 2)} M'
+    return format(round(amount / 1_000, 2), '.2f').rstrip('0').rstrip('.') + ' KK'
 
 
-def parse_mise(mise_str):
-    s = mise_str.replace(' ', '').replace(',', '.').lower()
-    if s.endswith('m'):
-        return float(s[:-1]) * 1_000_000
-    if s.endswith('k'):
-        return float(s[:-1]) * 1_000
-    return float(s)
+def parse_mise(mise_str, unite):
+    amount = float(mise_str.replace(' ', '').replace(',', '.'))
+    return amount * {'EUR': 1, 'M': 1_000_000, 'KK': 1_000}[unite]
 
 
 def get_font(size, bold=False):
@@ -192,7 +188,12 @@ class PariCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name='pari', description='Créer un pari sportif')
-    async def pari(self, interaction: discord.Interaction, joueur: discord.Member, mise: str, cote_winamax: str):
+    @app_commands.choices(unite=[
+        app_commands.Choice(name='€', value='EUR'),
+        app_commands.Choice(name='M', value='M'),
+        app_commands.Choice(name='KK', value='KK')
+    ])
+    async def pari(self, interaction: discord.Interaction, joueur: discord.Member, mise: str, unite: app_commands.Choice[str], cote_winamax: str):
         print('[pari] Commande reçue', flush=True)
         roles_names = [r.name for r in interaction.user.roles]
         roles_ids = [r.id for r in interaction.user.roles]
@@ -204,7 +205,7 @@ class PariCog(commands.Cog):
         if not (is_admin or is_bdmin or is_dev_ps or is_bookmaker):
             return await interaction.response.send_message('❌ Tu n’es pas autorisé.', ephemeral=True)
         try:
-            mise_val = parse_mise(mise)
+            mise_val = parse_mise(mise, unite.value)
         except Exception:
             return await interaction.response.send_message('❌ Mise invalide.', ephemeral=True)
         try:
@@ -217,10 +218,10 @@ class PariCog(commands.Cog):
         embed = discord.Embed(title='🎰 Pari Sportif', color=0xFFD700)
         embed.add_field(name='\u200b', value=f'''```
 🎮 Joueur        │ {joueur.display_name}
-💰 Mise          │ {format_kamas(mise_val)}
+💰 Mise          │ {format_montant(mise_val, unite.value)}
 🎲 Winamax       │ {cote_winamax}
 ⚡ {nom_cote:<13} │ {cote_kamazone}
-🏆 Gain          │ {format_kamas(gain)}
+🏆 Gain          │ {format_montant(gain, unite.value)}
 ```''', inline=False)
         channel_id = {SERVEUR_1_ID: PARIS_CHANNEL_ID_SERVEUR_1, SERVEUR_2_ID: PARIS_CHANNEL_ID_SERVEUR_2}.get(guild_id)
         channel = self.bot.get_channel(channel_id) if channel_id else None
@@ -230,7 +231,7 @@ class PariCog(commands.Cog):
             image_data = None
             try:
                 avatar_data = await read_asset(joueur.display_avatar)
-                image_data = await asyncio.wait_for(asyncio.to_thread(generate_kamazon_card, joueur.display_name, format_kamas(mise_val), str(cote_winamax), str(cote_kamazone), format_kamas(gain), avatar_data), timeout=15)
+                image_data = await asyncio.wait_for(asyncio.to_thread(generate_kamazon_card, joueur.display_name, format_montant(mise_val, unite.value), str(cote_winamax), str(cote_kamazone), format_montant(gain, unite.value), avatar_data), timeout=15)
             except Exception:
                 logging.exception('[pari] Échec graphique : retour à l’embed')
             def payload():
