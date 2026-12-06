@@ -1,6 +1,9 @@
 import asyncio
 import logging
 from io import BytesIO
+from functools import lru_cache
+from urllib.request import urlopen, Request
+import emoji
 
 import discord
 from discord.ext import commands
@@ -68,6 +71,53 @@ def paste_circle(image, data, x, y, size):
         return False
 
 
+@lru_cache(maxsize=256)
+def load_emoji(symbol):
+    # Twemoji: les images sont indépendantes des polices de Render.
+    codes = '-'.join(f'{ord(c):x}' for c in symbol)
+    simplified = '-'.join(f'{ord(c):x}' for c in symbol if ord(c) != 0xfe0f)
+    for code in dict.fromkeys((simplified, codes)):
+        try:
+            url = f'https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72/{code}.png'
+            with urlopen(Request(url, headers={'User-Agent': 'KamazonBot/1.0'}), timeout=1.5) as response:
+                return Image.open(BytesIO(response.read(65536))).convert('RGBA')
+        except Exception:
+            continue
+    raise RuntimeError(f'Emoji indisponible: {codes}')
+
+
+def draw_player_name(image, draw, name, x, y):
+    parts = []
+    last = 0
+    for match in emoji.emoji_list(name):
+        start, end = match['match_start'], match['match_end']
+        if start > last:
+            parts.append((name[last:start], None))
+        symbol = match['emoji']
+        parts.append((symbol, True))
+        last = end
+    if last < len(name):
+        parts.append((name[last:], None))
+    def width(font):
+        return sum(font.size if flag else draw.textlength(text, font=font) for text, flag in parts)
+    font = get_font(52, True)
+    while width(font) > 700 and font.size > 12:
+        font = get_font(font.size - 2, True)
+    for text, flag in parts:
+        if not flag:
+            draw.text((x, y), text, font=font, fill='white', anchor='lt')
+            x += draw.textlength(text, font=font)
+            continue
+        try:
+            icon = load_emoji(text).resize((font.size, font.size), Image.Resampling.LANCZOS)
+            image.paste(icon, (round(x), y), icon)
+        except Exception as exc:
+            print(f'[pari] {exc}', flush=True)
+            # Pas de carré illisible si le CDN est inaccessible.
+            draw.ellipse((round(x)+4, y+4, round(x)+font.size-4, y+font.size-4), outline='#8EB4DC', width=2)
+        x += font.size
+
+
 def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, avatar_data):
     image = Image.new('RGB', (1080, 855))
     draw = ImageDraw.Draw(image)
@@ -83,17 +133,29 @@ def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, a
         draw.line(coords, fill='#174A80', width=5)
     for coords in ((0,105,105,0),(975,855,1080,750)):
         draw.line(coords, fill=orange, width=8)
-    # Wordmark net, dessiné directement à la résolution de la carte
     font = get_font(88, True)
     k_width = draw.textlength('K', font=font)
     rest_width = draw.textlength('amazon', font=font)
     left = (1080 - k_width - rest_width) / 2
     draw.text((left, 90), 'K', font=font, fill=orange, anchor='lm')
     draw.text((left + k_width, 90), 'amazon', font=font, fill=white, anchor='lm')
-    start, end = left + 35, left + k_width + rest_width - 15
-    points = [(start + (end-start)*i/60, 127 + 19*4*(i/60)*(1-i/60)) for i in range(61)]
-    draw.line(points, fill=orange, width=7, joint='curve')
-    draw.line([(end-27, 124), (end, 127), (end-10, 149)], fill=orange, width=7, joint='curve')
+    scale = 4
+    layer = Image.new('RGBA', (1080*scale, 200*scale))
+    pen = ImageDraw.Draw(layer)
+    start, end = left + 38, left + k_width + rest_width - 35
+    def bezier(points):
+        return [tuple(round(scale * sum(((1-t)**3, 3*(1-t)**2*t, 3*(1-t)*t*t, t**3)[j]*points[j][axis] for j in range(4))) for axis in (0,1)) for t in (i/160 for i in range(161))]
+    def stroke(points):
+        pts = bezier(points)
+        pen.line(pts, fill=orange, width=4*scale, joint='curve')
+        for px, py in (pts[0], pts[-1]):
+            r=2*scale
+            pen.ellipse((px-r,py-r,px+r,py+r), fill=orange)
+    stroke([(start,132),(start+100,161),(end-95,161),(end,132)])
+    stroke([(end-24,131),(end-13,127),(end+2,126),(end,132)])
+    stroke([(end,132),(end-1,138),(end-5,144),(end-9,148)])
+    layer = layer.resize((1080,200), Image.Resampling.LANCZOS)
+    image.paste(layer,(0,0),layer)
     center('P A R I S   S P O R T I F S',540,180,get_font(28,True),light_blue)
     draw.line((75,220,1005,220), fill=border_blue,width=2)
     draw.ellipse((92,250,232,390),fill='#1688EF')
@@ -101,15 +163,7 @@ def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, a
         draw.ellipse((98,256,226,384),fill='#5865F2')
         center(joueur_name[:1].upper(),162,320,get_font(58,True),white)
     draw.text((267,270),'J O U E U R',font=get_font(25),fill=muted_blue)
-    name_font = fit_font(draw,joueur_name,700,52)
-    try:
-        from pilmoji import Pilmoji
-        with Pilmoji(image) as pilmoji:
-            while pilmoji.getsize(joueur_name,font=name_font)[0] > 700 and name_font.size > 12:
-                name_font = get_font(name_font.size-2,True)
-            pilmoji.text((267,310),joueur_name,font=name_font,fill=white)
-    except Exception:
-        draw.text((267,310),joueur_name,font=name_font,fill=white)
+    draw_player_name(image, draw, joueur_name, 267, 310)
     for index,(label,value) in enumerate((('MISE',mise),('WINAMAX',cote_winamax),('KAMAZON',cote_kamazon))):
         x=51+index*336
         draw.rounded_rectangle((x,435,x+306,594),radius=18,fill='#102D4C',outline=border_blue,width=2)
