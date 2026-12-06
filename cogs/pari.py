@@ -28,7 +28,7 @@ def format_kamas(amount):
 
 
 def parse_mise(mise_str):
-    s = mise_str.replace(' ', '').lower()
+    s = mise_str.replace(' ', '').replace(',', '.').lower()
     if s.endswith('m'):
         return float(s[:-1]) * 1_000_000
     if s.endswith('k'):
@@ -68,7 +68,7 @@ def paste_circle(image, data, x, y, size):
         return False
 
 
-def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, avatar_data, logo_data):
+def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, avatar_data):
     image = Image.new('RGB', (1080, 855))
     draw = ImageDraw.Draw(image)
     white, orange, light_blue, muted_blue, border_blue = '#FFFFFF', '#FFAA00', '#A5C9ED', '#8EB4DC', '#286099'
@@ -83,8 +83,17 @@ def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, a
         draw.line(coords, fill='#174A80', width=5)
     for coords in ((0,105,105,0),(975,855,1080,750)):
         draw.line(coords, fill=orange, width=8)
-    if not paste_circle(image, logo_data, 486,35,108):
-        center('KAMAZON',540,90,get_font(64,True),orange)
+    # Wordmark net, dessiné directement à la résolution de la carte
+    font = get_font(88, True)
+    k_width = draw.textlength('K', font=font)
+    rest_width = draw.textlength('amazon', font=font)
+    left = (1080 - k_width - rest_width) / 2
+    draw.text((left, 90), 'K', font=font, fill=orange, anchor='lm')
+    draw.text((left + k_width, 90), 'amazon', font=font, fill=white, anchor='lm')
+    start, end = left + 35, left + k_width + rest_width - 15
+    points = [(start + (end-start)*i/60, 127 + 19*4*(i/60)*(1-i/60)) for i in range(61)]
+    draw.line(points, fill=orange, width=7, joint='curve')
+    draw.line([(end-27, 124), (end, 127), (end-10, 149)], fill=orange, width=7, joint='curve')
     center('P A R I S   S P O R T I F S',540,180,get_font(28,True),light_blue)
     draw.line((75,220,1005,220), fill=border_blue,width=2)
     draw.ellipse((92,250,232,390),fill='#1688EF')
@@ -129,7 +138,7 @@ class PariCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name='pari', description='Créer un pari sportif')
-    async def pari(self, interaction: discord.Interaction, joueur: discord.Member, mise: str, cote_winamax: float):
+    async def pari(self, interaction: discord.Interaction, joueur: discord.Member, mise: str, cote_winamax: str):
         print('[pari] Commande reçue', flush=True)
         roles_names = [r.name for r in interaction.user.roles]
         roles_ids = [r.id for r in interaction.user.roles]
@@ -144,6 +153,10 @@ class PariCog(commands.Cog):
             mise_val = parse_mise(mise)
         except Exception:
             return await interaction.response.send_message('❌ Mise invalide.', ephemeral=True)
+        try:
+            cote_winamax = float(cote_winamax.strip().replace(',', '.'))
+        except (ValueError, TypeError):
+            return await interaction.response.send_message('❌ Cote Winamax invalide.', ephemeral=True)
         cote_kamazone = round(cote_winamax * 0.8, 2)
         gain = round(mise_val * cote_kamazone, 2)
         nom_cote = 'Kamas Island' if guild_id == SERVEUR_2_ID else 'Kamazon'
@@ -162,8 +175,8 @@ class PariCog(commands.Cog):
             print('[pari] Génération Kamazon', flush=True)
             image_data = None
             try:
-                avatar_data, logo_data = await asyncio.gather(read_asset(joueur.display_avatar), read_asset(interaction.guild.icon))
-                image_data = await asyncio.wait_for(asyncio.to_thread(generate_kamazon_card, joueur.display_name, format_kamas(mise_val), str(cote_winamax), str(cote_kamazone), format_kamas(gain), avatar_data, logo_data), timeout=15)
+                avatar_data = await read_asset(joueur.display_avatar)
+                image_data = await asyncio.wait_for(asyncio.to_thread(generate_kamazon_card, joueur.display_name, format_kamas(mise_val), str(cote_winamax), str(cote_kamazone), format_kamas(gain), avatar_data), timeout=15)
             except Exception:
                 logging.exception('[pari] Échec graphique : retour à l’embed')
             def payload():
