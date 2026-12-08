@@ -25,6 +25,8 @@ KAMAZON_BACKGROUND = Path(__file__).resolve().parent.parent / 'assets' / 'kamazo
 
 
 def format_montant(amount, unite):
+    if unite == 'PERLES':
+        return format(round(amount, 2), '.2f').rstrip('0').rstrip('.') + ' Perles'
     if unite == 'EUR':
         return format(round(amount, 2), '.2f').rstrip('0').rstrip('.') + ' €'
     if amount >= 1_000_000_000:
@@ -36,7 +38,7 @@ def format_montant(amount, unite):
 
 def parse_mise(mise_str, unite):
     amount = float(mise_str.replace(' ', '').replace(',', '.'))
-    return amount * {'EUR': 1, 'M': 1_000_000, 'KK': 1_000}[unite]
+    return amount * {'EUR': 1, 'PERLES': 1, 'M': 1_000_000, 'KK': 1_000}[unite]
 
 
 def get_font(size, bold=False):
@@ -147,7 +149,7 @@ def generate_kamazon_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, a
     return buffer.getvalue()
 
 
-def generate_island_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, avatar_data):
+def generate_island_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, avatar_data, pearl_data=None):
     with Image.open(KAMAZON_BACKGROUND.with_name('kamas_island.png')) as source:
         image = source.convert('RGB')
     draw = ImageDraw.Draw(image)
@@ -155,14 +157,31 @@ def generate_island_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, av
         draw.ellipse((84, 499, 220, 635), fill='#14282B')
         draw.text((152, 567), joueur_name[:1].upper(), font=get_font(64, True), fill='white', anchor='mm')
     draw_player_name(image, draw, joueur_name, 260, 585, max_width=850, font_size=48)
+    pearl = None
+    if pearl_data:
+        try:
+            pearl = Image.open(BytesIO(pearl_data)).convert('RGBA')
+        except Exception:
+            logging.exception('[pari] Emoji perle illisible')
+    def pearl_amount(value, width, size):
+        if pearl is None or not value.endswith(' Perles'):
+            return value, fit_font(draw, value, width, size), None
+        value = value.removesuffix(' Perles')
+        font = fit_font(draw, value, width - size - 12, size)
+        icon = ImageOps.contain(pearl, (font.size, font.size), Image.Resampling.LANCZOS)
+        return value, font, icon
     for x, value in ((227, mise), (622, cote_winamax), (1020, cote_kamazon)):
-        font = fit_font(draw, value, 320, 70)
-        draw.text((x, 778), value, font=font, fill='white', anchor='mm', stroke_width=1, stroke_fill='#071719')
-    font = fit_font(draw, gain, 510, 120)
+        value, font, icon = pearl_amount(value, 320, 70)
+        text_x = x - (icon.width + 12)/2 if icon else x
+        draw.text((text_x, 778), value, font=font, fill='white', anchor='mm', stroke_width=1, stroke_fill='#071719')
+        if icon:
+            image.paste(icon, (round(text_x + draw.textlength(value, font=font)/2 + 12), 778-icon.height//2), icon)
+    gain, font, gain_icon = pearl_amount(gain, 510, 120)
+    gain_x = 622 - (gain_icon.width + 12)/2 if gain_icon else 622
     mask = Image.new('L', image.size)
-    ImageDraw.Draw(mask).text((622, 1035), gain, font=font, fill=255, anchor='mm')
-    draw.text((622, 1039), gain, font=font, fill='#6B2900', anchor='mm', stroke_width=4, stroke_fill='#6B2900')
-    draw.text((622, 1035), gain, font=font, fill='#FFCC55', anchor='mm', stroke_width=2, stroke_fill='#FFF0A0')
+    ImageDraw.Draw(mask).text((gain_x, 1035), gain, font=font, fill=255, anchor='mm')
+    draw.text((gain_x, 1039), gain, font=font, fill='#6B2900', anchor='mm', stroke_width=4, stroke_fill='#6B2900')
+    draw.text((gain_x, 1035), gain, font=font, fill='#FFCC55', anchor='mm', stroke_width=2, stroke_fill='#FFF0A0')
     gradient = Image.new('RGB', image.size)
     pen = ImageDraw.Draw(gradient)
     for y in range(960, 1110):
@@ -170,6 +189,8 @@ def generate_island_card(joueur_name, mise, cote_winamax, cote_kamazon, gain, av
         color = tuple(round(a*(1-t)+b*t) for a,b in zip((255,249,190),(255,145,12)))
         pen.line((0,y,image.width,y), fill=color)
     image.paste(gradient, (0,0), mask)
+    if gain_icon:
+        image.paste(gain_icon, (round(gain_x + draw.textlength(gain, font=font)/2 + 12), 1035-gain_icon.height//2), gain_icon)
     buffer = BytesIO()
     image.save(buffer, format='PNG', optimize=True)
     return buffer.getvalue()
@@ -189,12 +210,7 @@ class PariCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name='pari', description='Créer un pari sportif')
-    @app_commands.choices(unite=[
-        app_commands.Choice(name='€', value='EUR'),
-        app_commands.Choice(name='M', value='M'),
-        app_commands.Choice(name='KK', value='KK')
-    ])
-    async def pari(self, interaction: discord.Interaction, joueur: discord.Member, mise: str, unite: app_commands.Choice[str], cote_winamax: str):
+    async def pari(self, interaction: discord.Interaction, joueur: discord.Member, mise: str, unite: str, cote_winamax: str):
         print('[pari] Commande reçue', flush=True)
         roles_names = [r.name for r in interaction.user.roles]
         roles_ids = [r.id for r in interaction.user.roles]
@@ -205,8 +221,12 @@ class PariCog(commands.Cog):
         is_bookmaker = guild_id == SERVEUR_2_ID and BOOKMAKER_ROLE_ID in roles_ids
         if not (is_admin or is_bdmin or is_dev_ps or is_bookmaker):
             return await interaction.response.send_message('❌ Tu n’es pas autorisé.', ephemeral=True)
+        unite = {'€': 'EUR', 'PERLES': 'PERLES'}.get(unite.strip().upper(), unite.strip().upper())
+        allowed = {'EUR', 'M', 'KK'} | ({'PERLES'} if guild_id == SERVEUR_2_ID else set())
+        if unite not in allowed:
+            return await interaction.response.send_message('❌ Unité invalide pour ce serveur.', ephemeral=True)
         try:
-            mise_val = parse_mise(mise, unite.value)
+            mise_val = parse_mise(mise, unite)
         except Exception:
             return await interaction.response.send_message('❌ Mise invalide.', ephemeral=True)
         try:
@@ -219,10 +239,10 @@ class PariCog(commands.Cog):
         embed = discord.Embed(title='🎰 Pari Sportif', color=0xFFD700)
         embed.add_field(name='\u200b', value=f'''```
 🎮 Joueur        │ {joueur.display_name}
-💰 Mise          │ {format_montant(mise_val, unite.value)}
+💰 Mise          │ {format_montant(mise_val, unite)}
 🎲 Winamax       │ {cote_winamax}
 ⚡ {nom_cote:<13} │ {cote_kamazone}
-🏆 Gain          │ {format_montant(gain, unite.value)}
+🏆 Gain          │ {format_montant(gain, unite)}
 ```''', inline=False)
         channel_id = {SERVEUR_1_ID: PARIS_CHANNEL_ID_SERVEUR_1, SERVEUR_2_ID: PARIS_CHANNEL_ID_SERVEUR_2}.get(guild_id)
         channel = self.bot.get_channel(channel_id) if channel_id else None
@@ -234,7 +254,18 @@ class PariCog(commands.Cog):
             image_data = None
             try:
                 avatar_data = await read_asset(joueur.display_avatar)
-                image_data = await asyncio.wait_for(asyncio.to_thread(generator, joueur.display_name, format_montant(mise_val, unite.value), str(cote_winamax), str(cote_kamazone), format_montant(gain, unite.value), avatar_data), timeout=15)
+                extra = ()
+                if guild_id == SERVEUR_2_ID:
+                    pearl_data = None
+                    if unite == 'PERLES':
+                        pearl_emoji = discord.utils.get(interaction.guild.emojis, name='perle')
+                        if pearl_emoji:
+                            try:
+                                pearl_data = await asyncio.wait_for(pearl_emoji.read(), timeout=5)
+                            except Exception:
+                                logging.exception('[pari] Emoji perle indisponible')
+                    extra = (pearl_data,)
+                image_data = await asyncio.wait_for(asyncio.to_thread(generator, joueur.display_name, format_montant(mise_val, unite), str(cote_winamax), str(cote_kamazone), format_montant(gain, unite), avatar_data, *extra), timeout=15)
             except Exception:
                 logging.exception('[pari] Échec graphique : retour à l’embed')
             def payload():
@@ -260,6 +291,14 @@ class PariCog(commands.Cog):
             await channel.send(embed=embed)
             await channel.send(f'Bonne chance {joueur.mention} 🍀')
 
+    @pari.autocomplete('unite')
+    async def unite_autocomplete(self, interaction: discord.Interaction, current: str):
+        choices = [('€', 'EUR'), ('M', 'M'), ('KK', 'KK')]
+        if interaction.guild_id == SERVEUR_2_ID:
+            choices.append(('Perles', 'PERLES'))
+        return [app_commands.Choice(name=name, value=value) for name, value in choices
+                if current.casefold() in name.casefold() or current.casefold() in value.casefold()]
+
     @pari.error
     async def pari_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
         logging.error('[pari] Erreur commande', exc_info=(type(error), error, error.__traceback__))
@@ -275,4 +314,3 @@ class PariCog(commands.Cog):
 async def setup(bot):
     await bot.add_cog(PariCog(bot))
     print('[pari] Cog chargé', flush=True)
-    
