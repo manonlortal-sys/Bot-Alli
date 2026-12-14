@@ -44,6 +44,7 @@ async def setup_hook():
         "cogs.reactions",
         "cogs.pari",
         "cogs.pvp",
+        "cogs.leaderboard",
     ]
 
     for ext in extensions:

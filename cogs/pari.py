@@ -256,6 +256,12 @@ class PariResultButton(discord.ui.DynamicItem[discord.ui.Button], template=r'par
             _paris_clotures.discard(message.id)
             logging.exception('[pari] Impossible de clôturer le pari')
             return
+        classement = interaction.client.get_cog('LeaderboardCog')
+        if classement:
+            try:
+                await classement.stockage.cloturer_pari(interaction.guild_id, message.id, gagne, interaction.user.id)
+            except Exception:
+                logging.exception('[pari] Échec enregistrement du résultat pour le classement')
         if not gagne:
             return
         channel = interaction.client.get_channel(PARIS_CHANNEL_IDS.get(interaction.guild_id, 0)) or interaction.channel
@@ -340,16 +346,25 @@ class PariCog(commands.Cog):
                 return {'embed': embed}
             reponse_extra = {} if channel else {'view': boutons()}
             try:
-                await interaction.followup.send(**payload(), **reponse_extra)
+                message_pari = await interaction.followup.send(**payload(), **reponse_extra)
             except discord.HTTPException:
                 logging.exception('[pari] Échec envoi image dans le salon de commande')
-                await interaction.followup.send(embed=embed, **reponse_extra)
+                message_pari = await interaction.followup.send(embed=embed, **reponse_extra)
             if channel:
                 try:
-                    await channel.send(**payload(), view=boutons())
+                    message_pari = await channel.send(**payload(), view=boutons())
                 except discord.HTTPException:
                     logging.exception('[pari] Échec envoi image dans le salon dédié')
-                    await channel.send(embed=embed, view=boutons())
+                    message_pari = await channel.send(embed=embed, view=boutons())
+            # Le pari est lié au message qui porte les boutons Gagné / Perdu.
+            classement = self.bot.get_cog('LeaderboardCog')
+            if classement and message_pari:
+                try:
+                    await classement.stockage.enregistrer_pari(
+                        guild_id, message_pari.id, joueur, mise_val, unite, cote_kamazone, gain, message_pari.channel.id)
+                except Exception:
+                    logging.exception('[pari] Échec enregistrement du pari pour le classement')
+            if channel:
                 await channel.send(f'Bonne chance {joueur.mention} 🍀')
             print('[pari] Publication terminée', flush=True)
             return
