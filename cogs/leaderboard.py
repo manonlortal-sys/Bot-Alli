@@ -286,7 +286,7 @@ def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_pa
         infos.append(f"{en_cours} pari{'s' if en_cours > 1 else ''} en cours (non comptés)")
     draw.text((LARGEUR / 2, hauteur - 78), '   ·   '.join(infos), font=get_font(24, True), fill='#D7E2EE', anchor='mm')
     quand = (mis_a_jour or datetime.now(PARIS_TZ)).strftime('%d/%m/%Y à %Hh%M')
-    draw.text((LARGEUR / 2, hauteur - 40), f'Conversion : 1M de kamas = 3,50 €   ·   Mis à jour le {quand}',
+    draw.text((LARGEUR / 2, hauteur - 40), f'Mis à jour le {quand}',
               font=get_font(19), fill='#7F93A8', anchor='mm')
 
     buffer = BytesIO()
