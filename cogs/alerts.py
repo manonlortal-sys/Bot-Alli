@@ -21,9 +21,10 @@ GUILDS_CONFIG = {
     ("Wanted 1", discord.PartialEmoji(name="wanted", id=1555659816435716187), discord.ButtonStyle.primary, "ROLE_WANTED_1"),
     ("Wanted 2", discord.PartialEmoji(name="wanted", id=1555659816435716187), discord.ButtonStyle.primary, "ROLE_WANTED_2"),
     ("Rhumerie", discord.PartialEmoji(name="rhumerie", id=1565409655033831464), discord.ButtonStyle.primary, "ROLE_RHUMERIE"),
-    ("Lost Memory", discord.PartialEmoji(name="lostmemory", id=1541059719035097139), discord.ButtonStyle.primary, "ROLE_LOST_MEMORY"),
-    ("S13 2", "⚔️", discord.ButtonStyle.primary, "ROLE_SECTION_13_2"),
-    ("S13", "⚔️", discord.ButtonStyle.primary, "ROLE_SECTION_13"),
+    ("Lost Memory", discord.PartialEmoji(name="lost2", id=1571677107128500240), discord.ButtonStyle.primary, "ROLE_LOST_MEMORY"),
+    ("Insolence", discord.PartialEmoji(name="inso", id=1582068356188737627), discord.ButtonStyle.primary, "ROLE_INSOLENCE"),
+    ("S13 2", discord.PartialEmoji(name="s132", id=1571675524609081354), discord.ButtonStyle.primary, "ROLE_SECTION_13_2"),
+    ("S13", discord.PartialEmoji(name="s13", id=1571675441260011683), discord.ButtonStyle.primary, "ROLE_SECTION_13"),
     ("Rush", "🚨", discord.ButtonStyle.danger, "RUSH"),
     ("Test", "⚠️", discord.ButtonStyle.secondary, "ROLE_TEST"),
 ],
@@ -36,6 +37,7 @@ GUILDS_CONFIG = {
             "ROLE_LOST_MEMORY": 1519049947809321092,
             "ROLE_SECTION_13_2": 1437841408856948776,
             "ROLE_SECTION_13": 1519049377325387878,
+            "ROLE_INSOLENCE": 1421859079755927682,
         }
     },
 
