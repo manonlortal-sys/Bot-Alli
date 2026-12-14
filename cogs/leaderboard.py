@@ -101,7 +101,15 @@ HAUT_ENTETE = 300
 HAUT_LIGNE = 96
 ECART = 14
 MARGE_X = 96
-COULEURS_PODIUM = {1: '#FFC23D', 2: '#D5DEE8', 3: '#E08A4A'}
+COULEURS_PODIUM = {1: '#F5C451', 2: '#C9D4DF', 3: '#D58A52'}
+# Dégradés métalliques (clair, moyen, sombre) pour or, argent, bronze.
+METAUX = {
+    1: ('#FFF1B8', '#E9B437', '#8F5F0C'),
+    2: ('#FFFFFF', '#BCC7D2', '#6C7A88'),
+    3: ('#FFD3A8', '#C97A3E', '#6E3A16'),
+}
+# 'medaille' : médaille métallique. 'chiffre' : grand chiffre métallique, sans pastille.
+STYLE_PODIUM = 'medaille'
 VERT, ROUGE, BLEU_LABEL = '#3DDC84', '#FF5A5F', '#7FD3F0'
 
 
@@ -131,13 +139,87 @@ def _titre_section(draw, texte, y):
         draw.line((x0, y, x1, y), fill='#FF8A1F', width=3)
 
 
-def _halo(image, box, couleur, rayon=22, epaisseur=3, flou=10):
+def _rgb(c):
+    c = c.lstrip('#')
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _degrade(taille, couleurs, horizontal=False):
+    """Dégradé linéaire entre plusieurs couleurs (RGBA)."""
+    l, h = taille
+    n = l if horizontal else h
+    bande = Image.new('RGBA', (n, 1))
+    pts = [_rgb(c) if isinstance(c, str) else c for c in couleurs]
+    for i in range(n):
+        t = i / max(n - 1, 1) * (len(pts) - 1)
+        k = min(int(t), len(pts) - 2)
+        f = t - k
+        a, b = pts[k], pts[k + 1]
+        a = a + (255,) * (4 - len(a))
+        b = b + (255,) * (4 - len(b))
+        bande.putpixel((i, 0), tuple(round(x * (1 - f) + y * f) for x, y in zip(a, b)))
+    bande = bande.resize((n, 1))
+    return bande.resize((l, h)) if horizontal else bande.transpose(Image.Transpose.ROTATE_270).resize((l, h)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+
+
+def _medaille(rang, diametre=64):
+    """Médaille métallique dessinée en x4 puis réduite (bords lisses)."""
+    clair, moyen, sombre = METAUX[rang]
+    k = 4
+    d = diametre * k
+    medaille = Image.new('RGBA', (d, d), (0, 0, 0, 0))
+    masque = Image.new('L', (d, d), 0)
+    ImageDraw.Draw(masque).ellipse((0, 0, d - 1, d - 1), fill=255)
+    medaille.paste(_degrade((d, d), (clair, moyen, sombre)), (0, 0), masque)
+    m = round(d * 0.11)
+    interieur = Image.new('L', (d, d), 0)
+    ImageDraw.Draw(interieur).ellipse((m, m, d - 1 - m, d - 1 - m), fill=255)
+    medaille.paste(_degrade((d, d), (sombre, moyen, clair)), (0, 0), interieur)
+    m2 = round(d * 0.15)
+    ImageDraw.Draw(medaille).ellipse((m2, m2, d - 1 - m2, d - 1 - m2), fill=_rgb(moyen))
+    pen = ImageDraw.Draw(medaille)
+    pen.text((d / 2, d / 2 + k), str(rang), font=get_font(round(d * 0.5), True), fill=_rgb(sombre), anchor='mm')
+    pen.text((d / 2, d / 2), str(rang), font=get_font(round(d * 0.5), True), fill='#FFFBEA' if rang != 2 else '#FFFFFF', anchor='mm',
+             stroke_width=k, stroke_fill=_rgb(sombre))
+    return medaille.resize((diametre, diametre), Image.Resampling.LANCZOS)
+
+
+def _chiffre_metal(rang, taille=62):
+    clair, moyen, sombre = METAUX[rang]
+    font = get_font(taille, True)
+    texte = str(rang)
+    l, h = round(font.getlength(texte)) + 12, taille + 24
+    masque = Image.new('L', (l, h), 0)
+    ImageDraw.Draw(masque).text((l / 2, h / 2), texte, font=font, fill=255, anchor='mm')
+    calque = Image.new('RGBA', (l, h), (0, 0, 0, 0))
+    ombre = Image.new('L', (l, h), 0)
+    ImageDraw.Draw(ombre).text((l / 2, h / 2 + 3), texte, font=font, fill=200, anchor='mm', stroke_width=2, stroke_fill=200)
+    calque.paste((4, 10, 18, 255), (0, 0), ombre)
+    calque.paste(_degrade((l, h), (clair, clair, moyen, sombre)), (0, 0), masque)
+    return calque
+
+
+def _ligne_podium(image, box, rang, rayon=22):
+    """Fond de ligne du podium : teinte métallique à gauche, liseré fin, barre d'accent."""
+    x0, y0, x1, y1 = box
+    l, h = x1 - x0, y1 - y0
+    clair, moyen, sombre = METAUX[rang]
+    r, g, b = _rgb(moyen)
+    fond = Image.new('RGBA', (l, h), (8, 18, 32, 232))
+    teinte = _degrade((l, h), ((r, g, b, 70), (r, g, b, 18), (r, g, b, 0)), horizontal=True)
+    fond.alpha_composite(teinte)
+    masque = Image.new('L', (l, h), 0)
+    ImageDraw.Draw(masque).rounded_rectangle((0, 0, l - 1, h - 1), rayon, fill=255)
+    image.paste(fond, (x0, y0), masque)
     calque = Image.new('RGBA', image.size, (0, 0, 0, 0))
-    ImageDraw.Draw(calque).rounded_rectangle(box, rayon, outline=couleur, width=epaisseur + 4)
-    image.alpha_composite(calque.filter(ImageFilter.GaussianBlur(flou)))
+    pen = ImageDraw.Draw(calque)
+    pen.rounded_rectangle(box, rayon, outline=(r, g, b, 150), width=2)
+    pen.rounded_rectangle((x0 + 10, y0 + 16, x0 + 16, y1 - 16), 3, fill=_rgb(clair))
+    image.alpha_composite(calque)
 
 
-def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_path, mis_a_jour=None):
+def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_path, mis_a_jour=None, style=None):
+    style = style or STYLE_PODIUM
     lignes = classement[:TOP]
     n = max(len(lignes), 1)
     hauteur = HAUT_ENTETE + 70 + n * (HAUT_LIGNE + ECART) + 120
@@ -165,15 +247,16 @@ def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_pa
         box = (MARGE_X, y, LARGEUR - MARGE_X, y + HAUT_LIGNE)
         couleur = COULEURS_PODIUM.get(j['rang'])
         if couleur:
-            _halo(image, box, couleur)
-        draw.rounded_rectangle(box, 22, fill=(8, 18, 32, 228), outline=couleur or '#1F3B57', width=3 if couleur else 2)
+            _ligne_podium(image, box, j['rang'])
+        else:
+            draw.rounded_rectangle(box, 22, fill=(8, 18, 32, 228), outline='#1F3B57', width=2)
         cy = y + HAUT_LIGNE / 2
 
         # Rang : médaille pour le podium, numéro sinon.
         rx = MARGE_X + 78
         if couleur:
-            draw.ellipse((rx - 30, cy - 30, rx + 30, cy + 30), fill=couleur, outline='#FFF6D8', width=2)
-            draw.text((rx, cy), str(j['rang']), font=get_font(32, True), fill='#1A1206', anchor='mm')
+            badge = _medaille(j['rang']) if style == 'medaille' else _chiffre_metal(j['rang'])
+            image.alpha_composite(badge, (round(rx - badge.width / 2), round(cy - badge.height / 2)))
         else:
             draw.text((rx, cy), f"#{j['rang']}", font=get_font(30, True), fill='#9FB3C8', anchor='mm')
 
@@ -194,7 +277,7 @@ def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_pa
         if not ok:
             draw.ellipse((ax, cy - taille / 2, ax + taille, cy + taille / 2), fill='#14283D')
             draw.text((ax + taille / 2, cy), j['nom'][:1].upper(), font=get_font(30, True), fill='white', anchor='mm')
-        draw.ellipse((ax - 2, cy - taille / 2 - 2, ax + taille + 2, cy + taille / 2 + 2), outline=couleur or '#FF8A1F', width=2)
+        draw.ellipse((ax - 2, cy - taille / 2 - 2, ax + taille + 2, cy + taille / 2 + 2), outline=couleur or '#2A4A6B', width=3 if couleur else 2)
         nx = ax + taille + 24
         draw_player_name(image, draw, j['nom'], nx, round(cy - 34), max_width=470, font_size=34)
         nb = j['gagnes'] + j['perdus']
