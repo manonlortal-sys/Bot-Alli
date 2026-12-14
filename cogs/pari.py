@@ -218,11 +218,117 @@ PARIS_CHANNEL_IDS = {SERVEUR_1_ID: PARIS_CHANNEL_ID_SERVEUR_1, SERVEUR_2_ID: PAR
 
 # Messages déjà traités depuis le démarrage : évite deux annonces si deux admins cliquent en même temps.
 _paris_clotures = set()
-SABLIER = '⏳'
+
+
+def _montant_id(gain):
+    return format(gain, '.2f').rstrip('0').rstrip('.')
+
+
+def vue_cloturee(gagne, admin_name):
+    """Bouton public grisé une fois le pari clôturé."""
+    vue = discord.ui.View(timeout=None)
+    vue.add_item(discord.ui.Button(
+        label=f"{'Gagné' if gagne else 'Perdu'} · validé par {admin_name}"[:80],
+        emoji='✅' if gagne else '❌',
+        style=discord.ButtonStyle.success if gagne else discord.ButtonStyle.danger,
+        disabled=True))
+    return vue
+
+
+async def cloturer_pari(interaction, message_public, gagne, uid, gain, unite):
+    """Clôture commune : bouton public grisé, sauvegarde pour le classement, message de victoire.
+    Renvoie False si le pari était déjà clôturé ou si le message n'a pas pu être modifié."""
+    if message_public.id in _paris_clotures:
+        return False
+    # Après un redémarrage : un pari dont tous les boutons sont grisés est déjà clôturé.
+    boutons = [c for ligne in message_public.components for c in getattr(ligne, 'children', [])]
+    if boutons and all(getattr(c, 'disabled', False) for c in boutons):
+        return False
+    _paris_clotures.add(message_public.id)
+    try:
+        await message_public.edit(view=vue_cloturee(gagne, interaction.user.display_name))
+    except discord.HTTPException:
+        _paris_clotures.discard(message_public.id)
+        logging.exception('[pari] Impossible de clôturer le pari')
+        return False
+    classement = interaction.client.get_cog('LeaderboardCog')
+    if classement:
+        try:
+            await classement.stockage.cloturer_pari(interaction.guild_id, message_public.id, gagne, interaction.user.id)
+        except Exception:
+            logging.exception('[pari] Échec enregistrement du résultat pour le classement')
+    if gagne:
+        channel = interaction.client.get_channel(PARIS_CHANNEL_IDS.get(interaction.guild_id, 0)) or message_public.channel
+        try:
+            await channel.send(
+                f'🏆 Pari gagné ! Félicitations <@{uid}> 🎉\n'
+                f'Tu remportes **{format_montant(gain, unite)}** 💰',
+                allowed_mentions=discord.AllowedMentions(users=True))
+        except discord.HTTPException:
+            logging.exception('[pari] Échec envoi message de victoire')
+    return True
+
+
+class PariAttenteButton(discord.ui.DynamicItem[discord.ui.Button], template=r'pari:a:(?P<uid>\d+):(?P<gain>[0-9.]+):(?P<unite>[A-Z]+)'):
+    """Bouton public « En attente » : seul un admin peut ouvrir les choix Gagné / Perdu (en éphémère).
+    Toutes les infos sont dans le custom_id : il fonctionne après un redémarrage."""
+
+    def __init__(self, uid, gain, unite):
+        self.uid, self.gain, self.unite = uid, gain, unite
+        super().__init__(discord.ui.Button(
+            label='En attente', emoji='⏳', style=discord.ButtonStyle.secondary,
+            custom_id=f'pari:a:{uid}:{_montant_id(gain)}:{unite}'))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match['uid']), float(match['gain']), match['unite'])
+
+    async def callback(self, interaction: discord.Interaction):
+        if not peut_gerer_paris(interaction.user, interaction.guild_id):
+            return await interaction.response.send_message('🔒 Réservé aux admins.', ephemeral=True)
+        if interaction.message.id in _paris_clotures:
+            return await interaction.response.send_message('Ce pari a déjà été clôturé.', ephemeral=True)
+        vue = discord.ui.View(timeout=None)
+        for res in ('w', 'l'):
+            vue.add_item(PariChoixButton(res, interaction.message.id, self.uid, self.gain, self.unite))
+        await interaction.response.send_message(
+            f'Résultat du pari de <@{self.uid}> :', view=vue, ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+
+class PariChoixButton(discord.ui.DynamicItem[discord.ui.Button], template=r'pari:c:(?P<res>[wl]):(?P<mid>\d+):(?P<uid>\d+):(?P<gain>[0-9.]+):(?P<unite>[A-Z]+)'):
+    """Gagné / Perdu dans le message éphémère de l'admin. L'id du message public est dans le custom_id."""
+
+    def __init__(self, res, mid, uid, gain, unite):
+        self.res, self.mid, self.uid, self.gain, self.unite = res, mid, uid, gain, unite
+        gagne = res == 'w'
+        super().__init__(discord.ui.Button(
+            label='Gagné' if gagne else 'Perdu',
+            emoji='✅' if gagne else '❌',
+            style=discord.ButtonStyle.success if gagne else discord.ButtonStyle.danger,
+            custom_id=f'pari:c:{res}:{mid}:{uid}:{_montant_id(gain)}:{unite}'))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match['res'], int(match['mid']), int(match['uid']), float(match['gain']), match['unite'])
+
+    async def callback(self, interaction: discord.Interaction):
+        if not peut_gerer_paris(interaction.user, interaction.guild_id):
+            return await interaction.response.send_message('🔒 Réservé aux admins.', ephemeral=True)
+        await interaction.response.defer()
+        try:
+            message_public = await interaction.channel.fetch_message(self.mid)
+        except discord.HTTPException:
+            return await interaction.edit_original_response(content='❌ Message du pari introuvable.', view=None)
+        gagne = self.res == 'w'
+        if not await cloturer_pari(interaction, message_public, gagne, self.uid, self.gain, self.unite):
+            return await interaction.edit_original_response(content='Ce pari a déjà été clôturé.', view=None)
+        await interaction.edit_original_response(
+            content=f"{'✅ Pari gagné' if gagne else '❌ Pari perdu'}, c'est enregistré.", view=None)
 
 
 class PariResultButton(discord.ui.DynamicItem[discord.ui.Button], template=r'pari:(?P<res>[wl]):(?P<uid>\d+):(?P<gain>[0-9.]+):(?P<unite>[A-Z]+)'):
-    """Bouton persistant : toutes les infos utiles sont dans le custom_id, rien n'est stocké."""
+    """Anciens boutons publics Gagné / Perdu : gardés pour clôturer les paris déjà publiés."""
 
     def __init__(self, res, uid, gain, unite):
         self.res, self.uid, self.gain, self.unite = res, uid, gain, unite
@@ -231,7 +337,7 @@ class PariResultButton(discord.ui.DynamicItem[discord.ui.Button], template=r'par
             label='Gagné' if gagne else 'Perdu',
             emoji='✅' if gagne else '❌',
             style=discord.ButtonStyle.success if gagne else discord.ButtonStyle.danger,
-            custom_id=f"pari:{res}:{uid}:{format(gain, '.2f').rstrip('0').rstrip('.')}:{unite}"))
+            custom_id=f'pari:{res}:{uid}:{_montant_id(gain)}:{unite}'))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
@@ -239,51 +345,15 @@ class PariResultButton(discord.ui.DynamicItem[discord.ui.Button], template=r'par
 
     async def callback(self, interaction: discord.Interaction):
         if not peut_gerer_paris(interaction.user, interaction.guild_id):
-            return await interaction.response.send_message('❌ Seul un admin peut valider le résultat du pari.', ephemeral=True)
-        message = interaction.message
-        if message.id in _paris_clotures:
-            return await interaction.response.send_message('Ce pari a déjà été clôturé.', ephemeral=True)
-        _paris_clotures.add(message.id)
-        gagne = self.res == 'w'
-        resultat = discord.ui.View(timeout=None)
-        resultat.add_item(discord.ui.Button(
-            label=f"{'Gagné' if gagne else 'Perdu'} · validé par {interaction.user.display_name}"[:80],
-            emoji='✅' if gagne else '❌',
-            style=discord.ButtonStyle.success if gagne else discord.ButtonStyle.danger,
-            disabled=True))
-        try:
-            await interaction.response.edit_message(view=resultat)
-        except discord.HTTPException:
-            _paris_clotures.discard(message.id)
-            logging.exception('[pari] Impossible de clôturer le pari')
-            return
-        # Le pari n'est plus en cours : on retire le sablier.
-        try:
-            await message.remove_reaction(SABLIER, interaction.guild.me)
-        except (discord.HTTPException, AttributeError):
-            pass
-        classement = interaction.client.get_cog('LeaderboardCog')
-        if classement:
-            try:
-                await classement.stockage.cloturer_pari(interaction.guild_id, message.id, gagne, interaction.user.id)
-            except Exception:
-                logging.exception('[pari] Échec enregistrement du résultat pour le classement')
-        if not gagne:
-            return
-        channel = interaction.client.get_channel(PARIS_CHANNEL_IDS.get(interaction.guild_id, 0)) or interaction.channel
-        try:
-            await channel.send(
-                f'🏆 Pari gagné ! Félicitations <@{self.uid}> 🎉\n'
-                f'Tu remportes **{format_montant(self.gain, self.unite)}** 💰',
-                allowed_mentions=discord.AllowedMentions(users=True))
-        except discord.HTTPException:
-            logging.exception('[pari] Échec envoi message de victoire')
+            return await interaction.response.send_message('🔒 Réservé aux admins.', ephemeral=True)
+        await interaction.response.defer()
+        if not await cloturer_pari(interaction, interaction.message, self.res == 'w', self.uid, self.gain, self.unite):
+            await interaction.followup.send('Ce pari a déjà été clôturé.', ephemeral=True)
 
 
-def vue_resultat(joueur_id, gain, unite):
+def vue_attente(joueur_id, gain, unite):
     view = discord.ui.View(timeout=None)
-    view.add_item(PariResultButton('w', joueur_id, round(gain, 2), unite))
-    view.add_item(PariResultButton('l', joueur_id, round(gain, 2), unite))
+    view.add_item(PariAttenteButton(joueur_id, round(gain, 2), unite))
     return view
 
 
@@ -322,8 +392,9 @@ class PariCog(commands.Cog):
 ```''', inline=False)
         channel_id = PARIS_CHANNEL_IDS.get(guild_id)
         channel = self.bot.get_channel(channel_id) if channel_id else None
-        # Boutons Gagné / Perdu : sous l'image du salon des paris, ou sous la réponse si ce salon est introuvable.
-        boutons = lambda: vue_resultat(joueur.id, gain, unite)
+        # Bouton « En attente » (Gagné / Perdu pour les admins) : sous l'image du salon des paris,
+        # ou sous la réponse si ce salon est introuvable.
+        boutons = lambda: vue_attente(joueur.id, gain, unite)
         if guild_id in (SERVEUR_1_ID, SERVEUR_2_ID):
             generator = generate_kamazon_card if guild_id == SERVEUR_1_ID else generate_island_card
             filename = 'pari_kamazon.png' if guild_id == SERVEUR_1_ID else 'pari_kamas_island.png'
@@ -362,13 +433,7 @@ class PariCog(commands.Cog):
                 except discord.HTTPException:
                     logging.exception('[pari] Échec envoi image dans le salon dédié')
                     message_pari = await channel.send(embed=embed, view=boutons())
-            # Sablier visible par tous tant que le pari n'est pas clôturé.
-            if message_pari:
-                try:
-                    await message_pari.add_reaction(SABLIER)
-                except discord.HTTPException:
-                    logging.exception('[pari] Impossible d’ajouter le sablier')
-            # Le pari est lié au message qui porte les boutons Gagné / Perdu.
+            # Le pari est lié au message qui porte le bouton « En attente ».
             classement = self.bot.get_cog('LeaderboardCog')
             if classement and message_pari:
                 try:
@@ -408,6 +473,6 @@ class PariCog(commands.Cog):
 
 async def setup(bot):
     # Rend les boutons actifs même après un redémarrage du bot (Render).
-    bot.add_dynamic_items(PariResultButton)
+    bot.add_dynamic_items(PariAttenteButton, PariChoixButton, PariResultButton)
     await bot.add_cog(PariCog(bot))
     print('[pari] Cog chargé', flush=True)
