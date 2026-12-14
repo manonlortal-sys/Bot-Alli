@@ -108,8 +108,6 @@ METAUX = {
     2: ('#FFFFFF', '#BCC7D2', '#6C7A88'),
     3: ('#FFD3A8', '#C97A3E', '#6E3A16'),
 }
-# 'medaille' : médaille métallique. 'chiffre' : grand chiffre métallique, sans pastille.
-STYLE_PODIUM = 'medaille'
 VERT, ROUGE, BLEU_LABEL = '#3DDC84', '#FF5A5F', '#7FD3F0'
 
 
@@ -184,21 +182,6 @@ def _medaille(rang, diametre=64):
     return medaille.resize((diametre, diametre), Image.Resampling.LANCZOS)
 
 
-def _chiffre_metal(rang, taille=62):
-    clair, moyen, sombre = METAUX[rang]
-    font = get_font(taille, True)
-    texte = str(rang)
-    l, h = round(font.getlength(texte)) + 12, taille + 24
-    masque = Image.new('L', (l, h), 0)
-    ImageDraw.Draw(masque).text((l / 2, h / 2), texte, font=font, fill=255, anchor='mm')
-    calque = Image.new('RGBA', (l, h), (0, 0, 0, 0))
-    ombre = Image.new('L', (l, h), 0)
-    ImageDraw.Draw(ombre).text((l / 2, h / 2 + 3), texte, font=font, fill=200, anchor='mm', stroke_width=2, stroke_fill=200)
-    calque.paste((4, 10, 18, 255), (0, 0), ombre)
-    calque.paste(_degrade((l, h), (clair, clair, moyen, sombre)), (0, 0), masque)
-    return calque
-
-
 def _ligne_podium(image, box, rang, rayon=22):
     """Fond de ligne du podium : teinte métallique à gauche, liseré fin, barre d'accent."""
     x0, y0, x1, y1 = box
@@ -218,8 +201,7 @@ def _ligne_podium(image, box, rang, rayon=22):
     image.alpha_composite(calque)
 
 
-def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_path, mis_a_jour=None, style=None):
-    style = style or STYLE_PODIUM
+def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_path, mis_a_jour=None):
     lignes = classement[:TOP]
     n = max(len(lignes), 1)
     hauteur = HAUT_ENTETE + 70 + n * (HAUT_LIGNE + ECART) + 120
@@ -255,7 +237,7 @@ def generer_image_classement(nom_serveur, classement, en_cours, avatars, fond_pa
         # Rang : médaille pour le podium, numéro sinon.
         rx = MARGE_X + 78
         if couleur:
-            badge = _medaille(j['rang']) if style == 'medaille' else _chiffre_metal(j['rang'])
+            badge = _medaille(j['rang'])
             image.alpha_composite(badge, (round(rx - badge.width / 2), round(cy - badge.height / 2)))
         else:
             draw.text((rx, cy), f"#{j['rang']}", font=get_font(30, True), fill='#9FB3C8', anchor='mm')
