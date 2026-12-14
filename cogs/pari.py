@@ -218,6 +218,7 @@ PARIS_CHANNEL_IDS = {SERVEUR_1_ID: PARIS_CHANNEL_ID_SERVEUR_1, SERVEUR_2_ID: PAR
 
 # Messages déjà traités depuis le démarrage : évite deux annonces si deux admins cliquent en même temps.
 _paris_clotures = set()
+SABLIER = '⏳'
 
 
 class PariResultButton(discord.ui.DynamicItem[discord.ui.Button], template=r'pari:(?P<res>[wl]):(?P<uid>\d+):(?P<gain>[0-9.]+):(?P<unite>[A-Z]+)'):
@@ -256,6 +257,11 @@ class PariResultButton(discord.ui.DynamicItem[discord.ui.Button], template=r'par
             _paris_clotures.discard(message.id)
             logging.exception('[pari] Impossible de clôturer le pari')
             return
+        # Le pari n'est plus en cours : on retire le sablier.
+        try:
+            await message.remove_reaction(SABLIER, interaction.guild.me)
+        except (discord.HTTPException, AttributeError):
+            pass
         classement = interaction.client.get_cog('LeaderboardCog')
         if classement:
             try:
@@ -356,6 +362,12 @@ class PariCog(commands.Cog):
                 except discord.HTTPException:
                     logging.exception('[pari] Échec envoi image dans le salon dédié')
                     message_pari = await channel.send(embed=embed, view=boutons())
+            # Sablier visible par tous tant que le pari n'est pas clôturé.
+            if message_pari:
+                try:
+                    await message_pari.add_reaction(SABLIER)
+                except discord.HTTPException:
+                    logging.exception('[pari] Impossible d’ajouter le sablier')
             # Le pari est lié au message qui porte les boutons Gagné / Perdu.
             classement = self.bot.get_cog('LeaderboardCog')
             if classement and message_pari:
