@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from pathlib import Path
 from io import BytesIO
 from functools import lru_cache
@@ -205,6 +206,75 @@ async def read_asset(asset):
         return None
 
 
+def peut_gerer_paris(member, guild_id):
+    roles_names = [r.name for r in getattr(member, 'roles', [])]
+    roles_ids = [r.id for r in getattr(member, 'roles', [])]
+    return (ADMIN_ROLE_NAME in roles_names
+            or (guild_id == SERVEUR_1_ID and BDMIN_ROLE_ID in roles_ids)
+            or (guild_id == SERVEUR_2_ID and (DEV_PS_ROLE_ID in roles_ids or BOOKMAKER_ROLE_ID in roles_ids)))
+
+
+PARIS_CHANNEL_IDS = {SERVEUR_1_ID: PARIS_CHANNEL_ID_SERVEUR_1, SERVEUR_2_ID: PARIS_CHANNEL_ID_SERVEUR_2}
+
+# Messages déjà traités depuis le démarrage : évite deux annonces si deux admins cliquent en même temps.
+_paris_clotures = set()
+
+
+class PariResultButton(discord.ui.DynamicItem[discord.ui.Button], template=r'pari:(?P<res>[wl]):(?P<uid>\d+):(?P<gain>[0-9.]+):(?P<unite>[A-Z]+)'):
+    """Bouton persistant : toutes les infos utiles sont dans le custom_id, rien n'est stocké."""
+
+    def __init__(self, res, uid, gain, unite):
+        self.res, self.uid, self.gain, self.unite = res, uid, gain, unite
+        gagne = res == 'w'
+        super().__init__(discord.ui.Button(
+            label='Gagné' if gagne else 'Perdu',
+            emoji='✅' if gagne else '❌',
+            style=discord.ButtonStyle.success if gagne else discord.ButtonStyle.danger,
+            custom_id=f"pari:{res}:{uid}:{format(gain, '.2f').rstrip('0').rstrip('.')}:{unite}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match['res'], int(match['uid']), float(match['gain']), match['unite'])
+
+    async def callback(self, interaction: discord.Interaction):
+        if not peut_gerer_paris(interaction.user, interaction.guild_id):
+            return await interaction.response.send_message('❌ Seul un admin peut valider le résultat du pari.', ephemeral=True)
+        message = interaction.message
+        if message.id in _paris_clotures:
+            return await interaction.response.send_message('Ce pari a déjà été clôturé.', ephemeral=True)
+        _paris_clotures.add(message.id)
+        gagne = self.res == 'w'
+        resultat = discord.ui.View(timeout=None)
+        resultat.add_item(discord.ui.Button(
+            label=f"{'Gagné' if gagne else 'Perdu'} · validé par {interaction.user.display_name}"[:80],
+            emoji='✅' if gagne else '❌',
+            style=discord.ButtonStyle.success if gagne else discord.ButtonStyle.danger,
+            disabled=True))
+        try:
+            await interaction.response.edit_message(view=resultat)
+        except discord.HTTPException:
+            _paris_clotures.discard(message.id)
+            logging.exception('[pari] Impossible de clôturer le pari')
+            return
+        if not gagne:
+            return
+        channel = interaction.client.get_channel(PARIS_CHANNEL_IDS.get(interaction.guild_id, 0)) or interaction.channel
+        try:
+            await channel.send(
+                f'🏆 Pari gagné ! Félicitations <@{self.uid}> 🎉\n'
+                f'Tu remportes **{format_montant(self.gain, self.unite)}** 💰',
+                allowed_mentions=discord.AllowedMentions(users=True))
+        except discord.HTTPException:
+            logging.exception('[pari] Échec envoi message de victoire')
+
+
+def vue_resultat(joueur_id, gain, unite):
+    view = discord.ui.View(timeout=None)
+    view.add_item(PariResultButton('w', joueur_id, round(gain, 2), unite))
+    view.add_item(PariResultButton('l', joueur_id, round(gain, 2), unite))
+    return view
+
+
 class PariCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -212,14 +282,8 @@ class PariCog(commands.Cog):
     @app_commands.command(name='pari', description='Créer un pari sportif')
     async def pari(self, interaction: discord.Interaction, joueur: discord.Member, mise: str, unite: str, cote_winamax: str):
         print('[pari] Commande reçue', flush=True)
-        roles_names = [r.name for r in interaction.user.roles]
-        roles_ids = [r.id for r in interaction.user.roles]
         guild_id = interaction.guild.id
-        is_admin = ADMIN_ROLE_NAME in roles_names
-        is_bdmin = guild_id == SERVEUR_1_ID and BDMIN_ROLE_ID in roles_ids
-        is_dev_ps = guild_id == SERVEUR_2_ID and DEV_PS_ROLE_ID in roles_ids
-        is_bookmaker = guild_id == SERVEUR_2_ID and BOOKMAKER_ROLE_ID in roles_ids
-        if not (is_admin or is_bdmin or is_dev_ps or is_bookmaker):
+        if not peut_gerer_paris(interaction.user, guild_id):
             return await interaction.response.send_message('❌ Tu n’es pas autorisé.', ephemeral=True)
         unite = {'€': 'EUR', 'PERLES': 'PERLES'}.get(unite.strip().upper(), unite.strip().upper())
         allowed = {'EUR', 'M', 'KK'} | ({'PERLES'} if guild_id == SERVEUR_2_ID else set())
@@ -244,8 +308,10 @@ class PariCog(commands.Cog):
 ⚡ {nom_cote:<13} │ {cote_kamazone}
 🏆 Gain          │ {format_montant(gain, unite)}
 ```''', inline=False)
-        channel_id = {SERVEUR_1_ID: PARIS_CHANNEL_ID_SERVEUR_1, SERVEUR_2_ID: PARIS_CHANNEL_ID_SERVEUR_2}.get(guild_id)
+        channel_id = PARIS_CHANNEL_IDS.get(guild_id)
         channel = self.bot.get_channel(channel_id) if channel_id else None
+        # Boutons Gagné / Perdu : sous l'image du salon des paris, ou sous la réponse si ce salon est introuvable.
+        boutons = lambda: vue_resultat(joueur.id, gain, unite)
         if guild_id in (SERVEUR_1_ID, SERVEUR_2_ID):
             generator = generate_kamazon_card if guild_id == SERVEUR_1_ID else generate_island_card
             filename = 'pari_kamazon.png' if guild_id == SERVEUR_1_ID else 'pari_kamas_island.png'
@@ -272,24 +338,26 @@ class PariCog(commands.Cog):
                 if image_data is not None:
                     return {'file': discord.File(BytesIO(image_data), filename=filename)}
                 return {'embed': embed}
+            reponse_extra = {} if channel else {'view': boutons()}
             try:
-                await interaction.followup.send(**payload())
+                await interaction.followup.send(**payload(), **reponse_extra)
             except discord.HTTPException:
                 logging.exception('[pari] Échec envoi image dans le salon de commande')
-                await interaction.followup.send(embed=embed)
+                await interaction.followup.send(embed=embed, **reponse_extra)
             if channel:
                 try:
-                    await channel.send(**payload())
+                    await channel.send(**payload(), view=boutons())
                 except discord.HTTPException:
                     logging.exception('[pari] Échec envoi image dans le salon dédié')
-                    await channel.send(embed=embed)
+                    await channel.send(embed=embed, view=boutons())
                 await channel.send(f'Bonne chance {joueur.mention} 🍀')
             print('[pari] Publication terminée', flush=True)
             return
+        if not channel:
+            return await interaction.response.send_message(embed=embed, view=boutons())
         await interaction.response.send_message(embed=embed)
-        if channel:
-            await channel.send(embed=embed)
-            await channel.send(f'Bonne chance {joueur.mention} 🍀')
+        await channel.send(embed=embed, view=boutons())
+        await channel.send(f'Bonne chance {joueur.mention} 🍀')
 
     @pari.autocomplete('unite')
     async def unite_autocomplete(self, interaction: discord.Interaction, current: str):
@@ -312,5 +380,7 @@ class PariCog(commands.Cog):
 
 
 async def setup(bot):
+    # Rend les boutons actifs même après un redémarrage du bot (Render).
+    bot.add_dynamic_items(PariResultButton)
     await bot.add_cog(PariCog(bot))
     print('[pari] Cog chargé', flush=True)
