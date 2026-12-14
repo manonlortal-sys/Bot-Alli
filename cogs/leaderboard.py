@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from cogs.pari import (
     ADMIN_ROLE_NAME, BDMIN_ROLE_ID, KAMAZON_BACKGROUND, SERVEUR_1_ID,
-    draw_player_name, fit_font, get_font, read_asset,
+    draw_player_name, fit_font, get_font, peut_gerer_paris, read_asset,
 )
 
 # 1M de kamas = 1KK = 3,50 €.
@@ -420,6 +420,57 @@ class StockageParis:
 
 # ---------------------------------------------------------------- cog
 
+    async def reinitialiser(self, gid, admin):
+        """Remet le classement à zéro : archive l'ancien fichier, garde les paris en cours.
+        Renvoie (nombre de paris clôturés effacés, nombre de paris en cours gardés)."""
+        async with self.verrous[gid]:
+            await self._charger(gid)
+            paris = self.paris.get(gid, {})
+            salon = await self.salon(self.bot.get_guild(gid))
+            date = datetime.now(PARIS_TZ)
+            archive = json.dumps({'version': 1, 'serveur': gid, 'archive_le': int(time.time()), 'paris': paris},
+                                 ensure_ascii=False, indent=1).encode()
+            # Nom différent du fichier courant : l'archive n'est jamais relue au démarrage ni supprimée.
+            await salon.send(
+                f'🗄️ Archive avant remise à zéro du classement par {admin.mention} · {len(paris)} paris',
+                file=discord.File(BytesIO(archive), filename=f"archive_paris_{gid}_{date:%Y-%m-%d_%Hh%M}.json"),
+                allowed_mentions=discord.AllowedMentions.none())
+            en_cours = {k: p for k, p in paris.items() if p['statut'] == 'en_cours'}
+            effaces = len(paris) - len(en_cours)
+            self.paris[gid] = en_cours
+            await self._sauvegarder(gid)
+            return effaces, len(en_cours)
+
+
+class ConfirmationReset(discord.ui.View):
+    def __init__(self, cog, admin_id):
+        super().__init__(timeout=60)
+        self.cog, self.admin_id = cog, admin_id
+
+    async def interaction_check(self, interaction):
+        return interaction.user.id == self.admin_id
+
+    @discord.ui.button(label='Confirmer', emoji='🗑️', style=discord.ButtonStyle.danger)
+    async def confirmer(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content='⏳ Remise à zéro en cours…', view=None)
+        try:
+            effaces, gardes = await self.cog.stockage.reinitialiser(interaction.guild_id, interaction.user)
+        except Exception:
+            logging.exception('[leaderboard] Échec de la remise à zéro')
+            return await interaction.edit_original_response(content='❌ La remise à zéro a échoué, rien n’a été effacé. Consulte les logs Render.')
+        texte = f'✅ Classement remis à zéro : {effaces} pari{"s" if effaces > 1 else ""} clôturé{"s" if effaces > 1 else ""} effacé{"s" if effaces > 1 else ""}.'
+        if gardes:
+            texte += f' {gardes} pari{"s" if gardes > 1 else ""} en cours conservé{"s" if gardes > 1 else ""} : ils compteront une fois clôturés.'
+        texte += f' Une archive est gardée dans #{SALON_DONNEES}.'
+        await interaction.edit_original_response(content=texte)
+
+    @discord.ui.button(label='Annuler', style=discord.ButtonStyle.secondary)
+    async def annuler(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content='Remise à zéro annulée.', view=None)
+
+
 class LeaderboardCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -469,6 +520,19 @@ class LeaderboardCog(commands.Cog):
         if moi and moi['rang'] > TOP:
             texte = f"Ta place : **#{moi['rang']}** · {format_euros(moi['net'], True)}"
         await interaction.followup.send(content=texte, file=discord.File(BytesIO(image), filename='classement_paris.png'))
+
+
+    @app_commands.command(name='reset_leaderboard', description='Remettre le classement des parieurs à zéro (admins)')
+    async def reset_leaderboard(self, interaction: discord.Interaction):
+        if not peut_gerer_paris(interaction.user, interaction.guild_id):
+            return await interaction.response.send_message('🔒 Réservé aux admins.', ephemeral=True)
+        if interaction.guild_id not in SERVEURS:
+            return await interaction.response.send_message('❌ Pas de classement sur ce serveur pour le moment.', ephemeral=True)
+        await interaction.response.send_message(
+            '⚠️ **Remettre le classement à zéro ?**\n'
+            'Tous les paris clôturés seront retirés du classement. Les paris en cours sont conservés '
+            'et compteront une fois clôturés. Une archive de l’ancien classement sera gardée.',
+            view=ConfirmationReset(self, interaction.user.id), ephemeral=True)
 
 
 async def setup(bot):
