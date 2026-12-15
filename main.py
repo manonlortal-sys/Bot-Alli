@@ -28,6 +28,16 @@ app = Flask(__name__)
 def home():
     return "Bot Discord en ligne !"
 
+# Salle S7 : état lu par l'Activité Discord (qui joue à quel jeu)
+@app.route("/api/salle")
+def salle_s7():
+    try:
+        from cogs.salle_s7 import etat_salle
+        return etat_salle()
+    except Exception as e:
+        print(f"[salle_s7] route en erreur : {e}")
+        return {"joueurs": []}
+
 def run_flask():
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
@@ -45,6 +55,7 @@ async def setup_hook():
         "cogs.pari",
         "cogs.pvp",
         "cogs.leaderboard",
+        "cogs.salle_s7",
     ]
 
     for ext in extensions:
