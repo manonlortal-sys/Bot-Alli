@@ -22,6 +22,7 @@ JEUX = [
     ("hold", "holdem"),
     ("poker", "holdem"),
     ("multipl", "multi"),
+    ("ultimate", "holdem"),
     ("ticket", "tickets"),
     ("gratter", "tickets"),
     ("machine", "slots"),
@@ -87,6 +88,9 @@ class SalleS7(commands.Cog):
             textes += [f.name + " " + f.value for f in e.fields]
             for t in textes:
                 ids.update(int(x) for x in MENTION.findall(t))
+        if not jeu:
+            # Sinon, le nom du salon (#machine-à-sous-1, #roulette-jeton, #ultimate-poker…)
+            jeu = _jeu_depuis(getattr(message.channel, "name", "") or "")
         if not jeu:
             return
 
